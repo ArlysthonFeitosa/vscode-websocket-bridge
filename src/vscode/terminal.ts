@@ -5,6 +5,7 @@
 
 import { exec } from "child_process";
 import { promisify } from "util";
+import * as vscode from "vscode";
 import { Logger } from "../utils/logger";
 
 const execAsync = promisify(exec);
@@ -16,8 +17,15 @@ export interface CommandResult {
     error?: string;
 }
 
+export interface VisibleTerminalResult {
+    terminalName: string;
+    success: boolean;
+    message: string;
+}
+
 export class TerminalHandler {
     private logger: Logger;
+    private terminals: Map<string, vscode.Terminal> = new Map();
 
     constructor(logger: Logger) {
         this.logger = logger;
@@ -76,6 +84,138 @@ export class TerminalHandler {
                         : "Unknown error occurred",
             };
         }
+    }
+
+    /**
+     * Execute command in a visible VS Code terminal
+     */
+    public executeInVisibleTerminal(
+        command: string,
+        cwd?: string,
+        terminalName?: string,
+    ): VisibleTerminalResult {
+        this.logger.info(`Executing command in visible terminal: ${command}`);
+
+        try {
+            // Generate terminal name
+            const name =
+                terminalName ||
+                `Remote Command - ${new Date().toLocaleTimeString()}`;
+
+            // Create terminal with options
+            const terminal = vscode.window.createTerminal({
+                name,
+                cwd: cwd || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
+            });
+
+            // Store terminal reference
+            this.terminals.set(name, terminal);
+
+            // Show terminal
+            terminal.show(true); // true = preserve focus on editor
+
+            // Send command to terminal
+            terminal.sendText(command);
+
+            this.logger.info(`Command sent to terminal: ${name}`);
+
+            return {
+                terminalName: name,
+                success: true,
+                message: `Command executed in terminal: ${name}`,
+            };
+        } catch (error) {
+            this.logger.error(
+                `Failed to execute command in terminal: ${command}`,
+                error,
+            );
+
+            return {
+                terminalName: "",
+                success: false,
+                message:
+                    error instanceof Error
+                        ? error.message
+                        : "Failed to create terminal",
+            };
+        }
+    }
+
+    /**
+     * Get or create a named terminal
+     */
+    public getOrCreateTerminal(name: string, cwd?: string): vscode.Terminal {
+        let terminal = this.terminals.get(name);
+
+        if (!terminal || terminal.exitStatus !== undefined) {
+            // Terminal doesn't exist or was closed, create new one
+            terminal = vscode.window.createTerminal({
+                name,
+                cwd: cwd || vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
+            });
+            this.terminals.set(name, terminal);
+        }
+
+        return terminal;
+    }
+
+    /**
+     * Execute command in a specific named terminal
+     */
+    public executeInNamedTerminal(
+        terminalName: string,
+        command: string,
+        cwd?: string,
+        show: boolean = true,
+    ): VisibleTerminalResult {
+        this.logger.info(
+            `Executing command in terminal '${terminalName}': ${command}`,
+        );
+
+        try {
+            const terminal = this.getOrCreateTerminal(terminalName, cwd);
+
+            if (show) {
+                terminal.show(true);
+            }
+
+            terminal.sendText(command);
+
+            this.logger.info(
+                `Command sent to terminal '${terminalName}': ${command}`,
+            );
+
+            return {
+                terminalName,
+                success: true,
+                message: `Command executed in terminal: ${terminalName}`,
+            };
+        } catch (error) {
+            this.logger.error(
+                `Failed to execute command in terminal '${terminalName}'`,
+                error,
+            );
+
+            return {
+                terminalName,
+                success: false,
+                message:
+                    error instanceof Error
+                        ? error.message
+                        : "Failed to execute in terminal",
+            };
+        }
+    }
+
+    /**
+     * Dispose all managed terminals
+     */
+    public disposeAllTerminals(): void {
+        this.terminals.forEach((terminal) => {
+            terminal.dispose();
+        });
+        this.terminals.clear();
+        this.logger.info("All managed terminals disposed");
     }
 
     /**

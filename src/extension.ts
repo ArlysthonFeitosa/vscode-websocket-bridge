@@ -11,6 +11,7 @@ import { WSBridgeServer, MessageHandler } from "./websocket/server";
 import { FileEventsHandler } from "./vscode/fileEvents";
 import { WorkspaceHandler } from "./vscode/workspace";
 import { TerminalHandler } from "./vscode/terminal";
+import { PseudoTerminalManager } from "./vscode/pseudoTerminal";
 import {
     IncomingMessage,
     ExecuteCommandMessage,
@@ -35,6 +36,7 @@ let server: WSBridgeServer;
 let fileEventsHandler: FileEventsHandler;
 let workspaceHandler: WorkspaceHandler;
 let terminalHandler: TerminalHandler;
+let pseudoTerminalManager: PseudoTerminalManager;
 
 /**
  * Activate extension
@@ -95,6 +97,7 @@ export async function activate(
         workspaceHandler.register();
 
         terminalHandler = new TerminalHandler(logger);
+        pseudoTerminalManager = new PseudoTerminalManager(logger);
 
         // Register disposables
         context.subscriptions.push({
@@ -127,6 +130,10 @@ export async function deactivate(): Promise<void> {
         // Dispose handlers
         fileEventsHandler?.dispose();
         workspaceHandler?.dispose();
+
+        // Dispose all managed terminals
+        terminalHandler?.disposeAllTerminals();
+        pseudoTerminalManager?.disposeAll();
 
         // Stop server
         if (server) {
@@ -329,12 +336,91 @@ const handleRunShellCommand: MessageHandler = async (
             throw new Error("Command blocked for security reasons");
         }
 
-        const result = await terminalHandler.executeCommand(
-            msg.payload.command,
-            msg.payload.cwd,
-        );
+        // Check if user wants visible terminal
+        if (msg.payload.useVisibleTerminal) {
+            // Execute in visible terminal with output capture
+            const terminalName =
+                msg.payload.terminalName ||
+                `Remote Command - ${new Date().toLocaleTimeString()}`;
 
-        server.sendToClient(clientId, createSuccessResponse(requestId, result));
+            // Accumulated output
+            let stdout = "";
+            let stderr = "";
+
+            // Create or get terminal with callbacks
+            const terminal = pseudoTerminalManager.getOrCreateTerminal(
+                terminalName,
+                msg.payload.cwd,
+                // onData callback - send output in real-time
+                (data: string) => {
+                    // Store output
+                    if (data.startsWith("[STDERR]")) {
+                        stderr += data.substring(9); // Remove [STDERR] prefix
+                    } else {
+                        stdout += data;
+                    }
+
+                    // Broadcast output event to all clients
+                    server.broadcast({
+                        type: "terminal.output",
+                        payload: {
+                            terminalName,
+                            data,
+                            timestamp: Date.now(),
+                        },
+                    });
+                },
+                // onExit callback - send final result
+                (exitCode: number) => {
+                    // Send completion event
+                    server.broadcast({
+                        type: "terminal.completed",
+                        payload: {
+                            terminalName,
+                            exitCode,
+                            stdout,
+                            stderr,
+                            timestamp: Date.now(),
+                        },
+                    });
+
+                    logger.info(
+                        `Terminal ${terminalName} completed with exit code ${exitCode}`,
+                    );
+                },
+            );
+
+            // Show terminal
+            terminal.show(true);
+
+            // Execute command
+            pseudoTerminalManager.executeInTerminal(
+                terminalName,
+                msg.payload.command,
+            );
+
+            // Send immediate response
+            server.sendToClient(
+                clientId,
+                createSuccessResponse(requestId, {
+                    terminalName,
+                    success: true,
+                    message: `Command executing in terminal: ${terminalName}`,
+                    note: "Output will be sent via terminal.output events",
+                }),
+            );
+        } else {
+            // Execute in background and capture output (original behavior)
+            const result = await terminalHandler.executeCommand(
+                msg.payload.command,
+                msg.payload.cwd,
+            );
+
+            server.sendToClient(
+                clientId,
+                createSuccessResponse(requestId, result),
+            );
+        }
     } catch (error) {
         logger.error(`Failed to run command: ${msg.payload.command}`, error);
         server.sendToClient(

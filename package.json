@@ -3,7 +3,11 @@
     "displayName": "VS Code WebSocket Bridge",
     "description": "Professional WebSocket server for bidirectional communication between VS Code and external applications",
     "version": "1.0.0",
-    "publisher": "your-publisher-name",
+    "publisher": "ArlysthonFeitosa",
+    "repository": {
+        "type": "git",
+        "url": "https://github.com/ArlysthonFeitosa/vscode-websocket-bridge"
+    },
     "engines": {
         "vscode": "^1.75.0"
     },

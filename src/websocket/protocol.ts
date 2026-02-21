@@ -145,14 +145,28 @@ export interface FileTreeNode {
 }
 
 /**
- * Terminal output event
+ * Terminal output event (real-time)
  */
 export interface TerminalOutputEvent extends BaseMessage {
     type: "terminal.output";
     payload: {
-        terminalId: string;
-        output: string;
-        exitCode?: number;
+        terminalName: string;
+        data: string;
+        timestamp: number;
+    };
+}
+
+/**
+ * Terminal command completed event
+ */
+export interface TerminalCompletedEvent extends BaseMessage {
+    type: "terminal.completed";
+    payload: {
+        terminalName: string;
+        exitCode: number;
+        stdout: string;
+        stderr: string;
+        timestamp: number;
     };
 }
 
@@ -226,6 +240,9 @@ export interface RunShellCommandMessage extends BaseMessage {
         command: string;
         cwd?: string;
         captureOutput?: boolean;
+        useVisibleTerminal?: boolean; // If true, opens a visible terminal in VS Code
+        terminalName?: string; // Optional name for the terminal
+        reuseTerminal?: boolean; // If true, reuses terminal with same name
     };
 }
 
@@ -300,6 +317,7 @@ export type OutgoingMessage =
     | WorkspaceChangedEvent
     | WorkspaceTreeEvent
     | TerminalOutputEvent
+    | TerminalCompletedEvent
     | TerminalCommandEvent;
 
 /**
