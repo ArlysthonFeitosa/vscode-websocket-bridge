@@ -144,44 +144,6 @@ export interface FileTreeNode {
     children?: FileTreeNode[];
 }
 
-/**
- * Terminal output event (real-time)
- */
-export interface TerminalOutputEvent extends BaseMessage {
-    type: "terminal.output";
-    payload: {
-        terminalName: string;
-        data: string;
-        timestamp: number;
-    };
-}
-
-/**
- * Terminal command completed event
- */
-export interface TerminalCompletedEvent extends BaseMessage {
-    type: "terminal.completed";
-    payload: {
-        terminalName: string;
-        exitCode: number;
-        stdout: string;
-        stderr: string;
-        timestamp: number;
-    };
-}
-
-/**
- * Terminal command executed event
- */
-export interface TerminalCommandEvent extends BaseMessage {
-    type: "terminal.command";
-    payload: {
-        terminalId: string;
-        command: string;
-        cwd: string;
-    };
-}
-
 // ============================================
 // WebSocket → VS Code Commands
 // ============================================
@@ -239,10 +201,6 @@ export interface RunShellCommandMessage extends BaseMessage {
     payload: {
         command: string;
         cwd?: string;
-        captureOutput?: boolean;
-        useVisibleTerminal?: boolean; // If true, opens a visible terminal in VS Code
-        terminalName?: string; // Optional name for the terminal
-        reuseTerminal?: boolean; // If true, reuses terminal with same name
     };
 }
 
@@ -315,10 +273,7 @@ export type OutgoingMessage =
     | DocumentSavedEvent
     | DocumentClosedEvent
     | WorkspaceChangedEvent
-    | WorkspaceTreeEvent
-    | TerminalOutputEvent
-    | TerminalCompletedEvent
-    | TerminalCommandEvent;
+    | WorkspaceTreeEvent;
 
 /**
  * Type guard to check if message is valid BaseMessage

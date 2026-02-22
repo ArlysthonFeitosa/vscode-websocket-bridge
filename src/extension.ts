@@ -10,8 +10,6 @@ import { Logger, LogLevel } from "./utils/logger";
 import { WSBridgeServer, MessageHandler } from "./websocket/server";
 import { FileEventsHandler } from "./vscode/fileEvents";
 import { WorkspaceHandler } from "./vscode/workspace";
-import { TerminalHandler } from "./vscode/terminal";
-import { PseudoTerminalManager } from "./vscode/pseudoTerminal";
 import {
     IncomingMessage,
     ExecuteCommandMessage,
@@ -35,8 +33,6 @@ let logger: Logger;
 let server: WSBridgeServer;
 let fileEventsHandler: FileEventsHandler;
 let workspaceHandler: WorkspaceHandler;
-let terminalHandler: TerminalHandler;
-let pseudoTerminalManager: PseudoTerminalManager;
 
 /**
  * Activate extension
@@ -96,9 +92,6 @@ export async function activate(
         workspaceHandler = new WorkspaceHandler(server, logger);
         workspaceHandler.register();
 
-        terminalHandler = new TerminalHandler(logger);
-        pseudoTerminalManager = new PseudoTerminalManager(logger);
-
         // Register disposables
         context.subscriptions.push({
             dispose: async () => {
@@ -130,10 +123,6 @@ export async function deactivate(): Promise<void> {
         // Dispose handlers
         fileEventsHandler?.dispose();
         workspaceHandler?.dispose();
-
-        // Dispose all managed terminals
-        terminalHandler?.disposeAllTerminals();
-        pseudoTerminalManager?.disposeAll();
 
         // Stop server
         if (server) {
@@ -331,107 +320,59 @@ const handleRunShellCommand: MessageHandler = async (
     try {
         logger.info(`Running shell command: ${msg.payload.command}`);
 
-        // Security check
-        if (!terminalHandler.isCommandSafe(msg.payload.command)) {
-            throw new Error("Command blocked for security reasons");
-        }
+        // Execute command and capture output
+        const { exec } = await import("child_process");
+        const { promisify } = await import("util");
+        const execAsync = promisify(exec);
 
-        // Check if user wants visible terminal
-        if (msg.payload.useVisibleTerminal) {
-            // Execute in visible terminal with output capture
-            const terminalName =
-                msg.payload.terminalName ||
-                `Remote Command - ${new Date().toLocaleTimeString()}`;
+        const { stdout, stderr } = await execAsync(msg.payload.command, {
+            cwd: msg.payload.cwd || process.cwd(),
+            encoding: "utf8",
+            maxBuffer: 10 * 1024 * 1024, // 10MB
+        });
 
-            // Accumulated output
-            let stdout = "";
-            let stderr = "";
+        logger.debug(`Command completed: ${msg.payload.command}`);
 
-            // Create or get terminal with callbacks
-            const terminal = pseudoTerminalManager.getOrCreateTerminal(
-                terminalName,
-                msg.payload.cwd,
-                // onData callback - send output in real-time
-                (data: string) => {
-                    // Store output
-                    if (data.startsWith("[STDERR]")) {
-                        stderr += data.substring(9); // Remove [STDERR] prefix
-                    } else {
-                        stdout += data;
-                    }
+        server.sendToClient(
+            clientId,
+            createSuccessResponse(requestId, {
+                stdout: stdout || "",
+                stderr: stderr || "",
+                exitCode: 0,
+            }),
+        );
+    } catch (error: unknown) {
+        logger.error(`Failed to run command: ${msg.payload.command}`, error);
 
-                    // Broadcast output event to all clients
-                    server.broadcast({
-                        type: "terminal.output",
-                        payload: {
-                            terminalName,
-                            data,
-                            timestamp: Date.now(),
-                        },
-                    });
-                },
-                // onExit callback - send final result
-                (exitCode: number) => {
-                    // Send completion event
-                    server.broadcast({
-                        type: "terminal.completed",
-                        payload: {
-                            terminalName,
-                            exitCode,
-                            stdout,
-                            stderr,
-                            timestamp: Date.now(),
-                        },
-                    });
+        // exec throws on non-zero exit code
+        if (error && typeof error === "object" && "code" in error) {
+            const execError = error as {
+                code?: number;
+                stdout?: string;
+                stderr?: string;
+                message?: string;
+            };
 
-                    logger.info(
-                        `Terminal ${terminalName} completed with exit code ${exitCode}`,
-                    );
-                },
-            );
-
-            // Show terminal
-            terminal.show(true);
-
-            // Execute command
-            pseudoTerminalManager.executeInTerminal(
-                terminalName,
-                msg.payload.command,
-            );
-
-            // Send immediate response
             server.sendToClient(
                 clientId,
                 createSuccessResponse(requestId, {
-                    terminalName,
-                    success: true,
-                    message: `Command executing in terminal: ${terminalName}`,
-                    note: "Output will be sent via terminal.output events",
+                    stdout: execError.stdout || "",
+                    stderr: execError.stderr || "",
+                    exitCode: execError.code || 1,
+                    error: execError.message || "Command execution failed",
                 }),
             );
         } else {
-            // Execute in background and capture output (original behavior)
-            const result = await terminalHandler.executeCommand(
-                msg.payload.command,
-                msg.payload.cwd,
-            );
-
             server.sendToClient(
                 clientId,
-                createSuccessResponse(requestId, result),
+                createErrorResponse(
+                    requestId,
+                    error instanceof Error
+                        ? error.message
+                        : "Command execution failed",
+                ),
             );
         }
-    } catch (error) {
-        logger.error(`Failed to run command: ${msg.payload.command}`, error);
-        server.sendToClient(
-            clientId,
-            createErrorResponse(
-                requestId,
-                error instanceof Error
-                    ? error.message
-                    : "Command execution failed",
-            ),
-        );
     }
 };
 
